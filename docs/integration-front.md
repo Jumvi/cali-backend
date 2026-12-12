@@ -9,6 +9,9 @@ maquette par l'API réelle. Ce document suffit pour le faire, sans accès au cod
 puis ce document, puis `docs/api/auth.md` du site. Ce dernier décrit un contrat **que l'API n'implémente pas** :
 `/auth/otp/send`, `/auth/otp/verify` et `/auth/register` n'existent pas. Définir `API_URL` ne suffit donc pas.
 
+Swagger demande un accès nominatif (e-mail et clé), ouvert par l'équipe back-end. Sans accès, demande-le à la personne
+qui te pilote ; n'écris jamais la clé dans le dépôt.
+
 ## 1. Règles
 
 1. N'appelle que les routes de la section 4. Si une route manque, garde la maquette et signale-le.

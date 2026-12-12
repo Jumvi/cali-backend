@@ -25,7 +25,7 @@ pnpm db:seed                 # référentiel fictif (campus, programmes, niveaux
 pnpm build && pnpm dev       # API http://localhost:4000/api/v1, worker
 ```
 
-- Documentation OpenAPI : http://localhost:4000/api/docs (hors production uniquement)
+- **Documentation développeurs** (Swagger) : http://localhost:4000/api/docs, sur accès nominatif, [voir plus bas](#documentation-développeurs)
 - **Intégration du front** : [docs/integration-front.md](docs/integration-front.md), consignes pour l'agent de code du site
 - **Swagger toujours à jour** : chaque route porte `@Doc(...)` et ses corps `@ZodBody(schéma)` ; champs, exemples et
   codes d'erreur sont déduits du code. Les tests échouent si une route n'est pas décrite.
@@ -43,6 +43,24 @@ pnpm build && pnpm dev       # API http://localhost:4000/api/v1, worker
 | `pnpm db:migrate` | Nouvelle migration (`--name …`) ou application en dev                   |
 | `pnpm audit:deps` | Vulnérabilités hautes/critiques des dépendances de production           |
 
+## Documentation développeurs
+
+`/api/docs` (page), `/api/docs-json` et `/api/docs-yaml` sont réservés aux développeurs de l'équipe, en local compris.
+Chacun a sa propre clé ; le navigateur demande l'e-mail (utilisateur) et la clé (mot de passe).
+
+```bash
+pnpm docs:access grant --email a@b.cd --name "Grâce Mbala"   # affiche la clé, une seule fois
+pnpm docs:access revoke --email a@b.cd                       # retrait immédiat
+pnpm docs:access list                                        # qui a accès
+```
+
+- Clé perdue : relancer `grant`, l'ancienne est annulée. Ouvertures et retraits sont dans le journal d'audit.
+- Cet accès ne donne **aucun droit sur l'API** : les routes protégées demandent toujours une session.
+- Sur un serveur : `docker compose exec api node dist/cli/docs-access.js grant …` (mêmes arguments).
+- En production, la documentation est coupée par défaut ; `API_DOCS_ENABLED=true` l'ouvre, toujours sur accès nominatif.
+- Changer `SESSION_PEPPER` annule toutes les clés. Quand quelqu'un quitte l'équipe, retirer aussi ses accès GitHub et serveur.
+- Export en ligne de commande : `curl -u a@b.cd http://localhost:4000/api/docs-json` (la clé est demandée).
+
 ## Tests de bout en bout
 
 `pnpm test:int` demande l'infrastructure (`pnpm infra:up`) : vraie base, vrai Valkey (base n° 1), vrai Mailpit.
@@ -52,6 +70,7 @@ pnpm build && pnpm dev       # API http://localhost:4000/api/v1, worker
 | `auth.int.test.ts`           | Parcours et règles : inscription, connexion, sessions, oublis, enfants, limites              |
 | `delivery.int.test.ts`       | Chaîne réelle sans simulation : API → file → worker → SMTP → lecture du code dans Mailpit    |
 | `guards.int.test.ts`         | Sur **toutes** les routes, lues dans Swagger : session, origine étrangère, entrées invalides |
+| `docs-access.int.test.ts`    | Documentation fermée sans accès, retrait immédiat                                            |
 | `db-constraints.int.test.ts` | Contraintes SQL                                                                              |
 | `openapi.int.test.ts`        | Chaque route est décrite dans Swagger                                                        |
 | `zz-contract.int.test.ts`    | Chaque réponse et code d'erreur de Swagger est déclenché par un test, et inversement         |
@@ -73,7 +92,7 @@ Une nouvelle route sans test, ou un code d'erreur non documenté, fait donc éch
   propriété des données (soi-même, ses enfants) via `OwnershipService`.
 - **Erreurs** RFC 9457 (`application/problem+json`) avec codes métier stables (`packages/contracts/src/errors.ts`).
 - **Journal d'audit** en ajout seul (trigger PostgreSQL qui refuse UPDATE, DELETE et TRUNCATE).
-- **Base** : 34 tables, UUID v7, montants en centimes ; contrainte d'exclusion sur les périodes de prix ;
+- **Base** : 35 tables, UUID v7, montants en centimes ; contrainte d'exclusion sur les périodes de prix ;
   historique des statuts de commande en ajout seul.
 - **Worker** : SMS et e-mails (3 essais, délai exponentiel, statut en base), purge quotidienne OTP/sessions à 3 h (Kinshasa).
 

@@ -31,6 +31,7 @@ export default defineConfig({
         "src/common/zod.pipe.ts",
         "src/auth/totp.ts",
         "src/cli/create-staff.ts",
+        "src/cli/docs-access.ts",
       ],
       thresholds: { lines: 80, functions: 75, branches: 70, statements: 80 },
     },

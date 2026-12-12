@@ -1,3 +1,4 @@
+import type { PrismaClient } from "@cali/db";
 import type { INestApplication } from "@nestjs/common";
 import { SwaggerModule } from "@nestjs/swagger";
 import cookieParser from "cookie-parser";
@@ -6,6 +7,8 @@ import helmet from "helmet";
 import { Logger } from "nestjs-pino";
 import { buildOpenApi } from "./common/openapi.js";
 import { APP_CONFIG, type AppConfig } from "./config/config.module.js";
+import { DOCS_PATHS, docsAccessGuard } from "./docs/docs-access.js";
+import { PRISMA } from "./prisma/prisma.module.js";
 
 /** Réglages HTTP communs à main.ts et aux tests d'intégration. */
 export function configureApp(app: INestApplication): AppConfig {
@@ -20,8 +23,10 @@ export function configureApp(app: INestApplication): AppConfig {
     (app.getHttpAdapter().getInstance() as Express).set("trust proxy", 1);
   app.enableShutdownHooks();
 
-  // Documentation OpenAPI : hors production uniquement (dossier §8).
-  if (config.NODE_ENV !== "production") {
+  // Documentation OpenAPI : hors production par défaut (dossier §8), toujours sur accès nominatif.
+  // La garde se monte AVANT Swagger : elle couvre la page, ses fichiers et les exports JSON/YAML.
+  if (config.API_DOCS_ENABLED ?? config.NODE_ENV !== "production") {
+    app.use(DOCS_PATHS, docsAccessGuard(app.get<PrismaClient>(PRISMA), config.SESSION_PEPPER));
     SwaggerModule.setup("api/docs", app, buildOpenApi(app, config));
   }
   return config;

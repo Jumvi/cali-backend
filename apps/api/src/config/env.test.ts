@@ -44,4 +44,10 @@ describe("loadEnv", () => {
       "production",
     );
   });
+
+  it("laisse la documentation au réglage par défaut, sauf choix explicite", () => {
+    expect(loadEnv(base).API_DOCS_ENABLED).toBeUndefined();
+    expect(loadEnv({ ...base, API_DOCS_ENABLED: "false" }).API_DOCS_ENABLED).toBe(false);
+    expect(() => loadEnv({ ...base, API_DOCS_ENABLED: "peut-être" })).toThrow(/API_DOCS_ENABLED/);
+  });
 });

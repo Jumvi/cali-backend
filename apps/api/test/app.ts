@@ -38,6 +38,7 @@ function recordResponses(req: Request, res: Response, next: NextFunction): void 
   res.on("finish", () => {
     const path = (req.route as { path?: unknown } | undefined)?.path;
     if (typeof path !== "string") return; // aucune route : 404 générique
+    if (!path.startsWith("/api/v1")) return; // pages de Swagger, hors contrat de l'API
     const route = `${req.method} ${path.replace(/:(\w+)/g, "{$1}")}`;
     // eslint-disable-next-line security/detect-non-literal-fs-filename -- chemin constant (record-file.ts)
     appendFileSync(

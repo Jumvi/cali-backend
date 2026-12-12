@@ -560,6 +560,20 @@ model AuthSession {
   @@map("auth_session")
 }
 
+/// Accès d'un développeur de l'équipe à la documentation de l'API (pnpm docs:access).
+/// Sans lien avec les comptes `user` : il ne donne aucun droit sur l'API.
+model DocsAccess {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  email     String    @unique
+  name      String
+  keyHash   String    @unique @map("key_hash") // HMAC : la clé n'est affichée qu'une fois
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("docs_access")
+}
+
 // ───────────────────────────── 7.3 Commandes, paiements, inscriptions ─────────────────────────────
 
 model Order {

@@ -38,6 +38,7 @@
     "dev": "tsc -p tsconfig.build.json --watch --preserveWatchOutput & node --watch --env-file-if-exists=../../.env dist/main.js",
     "start": "node dist/main.js",
     "staff:create": "node --env-file-if-exists=../../.env dist/cli/create-staff.js",
+    "docs:access": "node --env-file-if-exists=../../.env dist/cli/docs-access.js",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --max-warnings=0",
     "test": "vitest run --coverage",

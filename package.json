@@ -22,6 +22,7 @@
     "db:deploy": "pnpm --filter @cali/db migrate:deploy",
     "db:seed": "pnpm --filter @cali/db seed",
     "staff:create": "pnpm --filter @cali/api staff:create",
+    "docs:access": "pnpm --filter @cali/api docs:access",
     "infra:up": "docker compose -f infra/compose/docker-compose.yml up -d --wait",
     "infra:down": "docker compose -f infra/compose/docker-compose.yml down",
     "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build",

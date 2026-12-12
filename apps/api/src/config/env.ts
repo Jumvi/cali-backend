@@ -30,6 +30,8 @@ export const envSchema = z.object({
         .map((o) => o.trim())
         .filter(Boolean),
     ),
+  /** Documentation développeurs (/api/docs). Absent : active partout sauf en production. */
+  API_DOCS_ENABLED: z.stringbool().optional(),
   SMS_PROVIDER: z.enum(["console"]).default("console"),
 });
 
