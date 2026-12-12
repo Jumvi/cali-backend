@@ -18,7 +18,8 @@ Ne pas ouvrir d'issue publique. Utiliser **Security → Report a vulnerability**
 | Build de production                                       | pre-push, CI                        | Oui      |
 | Semgrep (SAST), CodeQL                                    | CI                                  | Oui      |
 | Revue des nouvelles dépendances                           | CI (PR)                             | Oui      |
-| Push direct sur `main`                                    | pre-push + protection de branche    | Oui      |
+| Push direct sur `develop`, `staging`, `prod`              | pre-push                            | Oui      |
+| Parcours `develop` → `staging` → `prod`                   | CI (PR)                             | Oui      |
 
 Aucune règle de droits n'est appliquée par le navigateur : l'API revérifie chaque appel.
 Secrets : variables chiffrées GitHub et fichier `.env` en 600 sur le serveur, jamais dans le dépôt.

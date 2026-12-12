@@ -1,12 +1,14 @@
 # Contrôles BLOQUANTS avant chaque push (rejoués en CI).
 set -e
 
-# 1. Pas de push direct sur main : tout passe par une pull request revue.
+# 1. Pas de push direct : tout passe par une pull request, develop → staging → prod.
 while read -r _local_ref _local_sha remote_ref _remote_sha; do
-  if [ "$remote_ref" = "refs/heads/main" ]; then
-    echo "✖ Push direct sur main interdit. Créez une branche et ouvrez une pull request."
-    exit 1
-  fi
+  case "$remote_ref" in
+    refs/heads/develop | refs/heads/staging | refs/heads/prod | refs/heads/main)
+      echo "✖ Push direct sur ${remote_ref#refs/heads/} interdit. Créez une branche et ouvrez une pull request vers develop."
+      exit 1
+      ;;
+  esac
 done
 
 # 2. Tests unitaires + couverture, puis tests d'intégration (docker compose requis).

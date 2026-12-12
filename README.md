@@ -53,16 +53,40 @@ pnpm build && pnpm dev       # API http://localhost:4000/api/v1, worker
 
 Reste pour le lot du 5 janvier : connexion staff (Argon2id + TOTP), catalog, classes, orders, payments (Makuta), enrollments, receipts.
 
+## Branches
+
+Toute modification, correctif urgent compris, suit le même parcours, par pull request :
+
+```
+branche de travail → develop → staging → prod
+```
+
+| Branche   | Rôle                  | Reçoit uniquement                           |
+| --------- | --------------------- | ------------------------------------------- |
+| `develop` | Développement         | Les branches de travail (`feat/…`, `fix/…`) |
+| `staging` | Environnement de test | `develop`                                   |
+| `prod`    | Production            | `staging`, une fois les tests validés       |
+
+```bash
+git switch develop && git pull && git switch -c feat/ma-fonction   # puis PR vers develop
+gh pr create --base staging --head develop --fill                  # mise en test
+gh pr create --base prod --head staging --fill                     # mise en production
+```
+
+- Promotions (`staging`, `prod`) : fusionner par **merge commit**, jamais « squash » ni « rebase », qui réécrivent les
+  commits et font diverger les branches.
+- Contrôlé par le hook `pre-push` et par `.github/workflows/parcours.yml`. `main` n'est plus utilisée.
+
 ## Règles bloquantes
 
 Identiques au front, rejouées en CI (`.github/workflows/ci.yml`) :
 
-| Moment       | Contrôles                                                                                                            |
-| ------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `pre-commit` | gitleaks → ESLint (`strictTypeChecked`, sécurité, 0 warning) + Prettier → typecheck                                  |
-| `commit-msg` | Conventional Commits                                                                                                 |
-| `pre-push`   | push sur `main` refusé → tests unitaires → intégration (si infra lancée) → `pnpm audit` → build                      |
-| CI           | + intégration PostgreSQL/Valkey, Semgrep, gitleaks (historique), build des images + Trivy (CVE critiques bloquantes) |
+| Moment       | Contrôles                                                                                                                    |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------- |
+| `pre-commit` | gitleaks → ESLint (`strictTypeChecked`, sécurité, 0 warning) + Prettier → typecheck                                          |
+| `commit-msg` | Conventional Commits                                                                                                         |
+| `pre-push`   | push direct sur `develop`, `staging`, `prod` refusé → tests unitaires → intégration (si infra lancée) → `pnpm audit` → build |
+| CI           | + intégration PostgreSQL/Valkey, Semgrep, gitleaks (historique), build des images + Trivy (CVE critiques bloquantes)         |
 
 Variables d'environnement : uniquement via `config/env.ts` (Zod) ; lire `process.env` ailleurs est une erreur de lint.
 Les secrets de développement (`dev_only…`) sont refusés au démarrage en production.
