@@ -26,6 +26,7 @@ pnpm build && pnpm dev       # API http://localhost:4000/api/v1, worker
 ```
 
 - Documentation OpenAPI : http://localhost:4000/api/docs (hors production uniquement)
+- **Intégration du front** : [docs/integration-front.md](docs/integration-front.md), consignes pour l'agent de code du site
 - **Swagger toujours à jour** : chaque route porte `@Doc(...)` et ses corps `@ZodBody(schéma)` ; champs, exemples et
   codes d'erreur sont déduits du code. Les tests échouent si une route n'est pas décrite.
 - **Premier compte du personnel** :
