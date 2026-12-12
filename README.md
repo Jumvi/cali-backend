@@ -48,7 +48,8 @@ pnpm build && pnpm dev       # API http://localhost:4000/api/v1, worker
   matrice §9 via `@Can(action)` avec portée campus ; un test par case de la matrice.
 - **Erreurs** RFC 9457 (`application/problem+json`) avec codes métier stables (`packages/contracts/src/errors.ts`).
 - **Journal d'audit** en ajout seul (trigger PostgreSQL qui refuse UPDATE, DELETE et TRUNCATE).
-- **Base** : 29 tables, UUID v7, montants en centimes ; contrainte d'exclusion sur les périodes de prix.
+- **Base** : 34 tables, UUID v7, montants en centimes ; contrainte d'exclusion sur les périodes de prix ;
+  historique des statuts de commande en ajout seul.
 - **Worker** : SMS (3 essais, délai exponentiel, statut en base), purge quotidienne OTP/refresh à 3 h (Kinshasa).
 
 Reste pour le lot du 5 janvier : connexion staff (Argon2id + TOTP), catalog, classes, orders, payments (Makuta), enrollments, receipts.
