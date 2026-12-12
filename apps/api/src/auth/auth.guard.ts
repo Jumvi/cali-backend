@@ -1,56 +1,46 @@
 import { type CanActivate, type ExecutionContext, Inject, Injectable } from "@nestjs/common";
 import { Reflector } from "@nestjs/core";
-import { JwtService } from "@nestjs/jwt";
 import { type Action, scopeFor } from "@cali/contracts";
-import type { PrismaClient } from "@cali/db";
+import type { Request, Response } from "express";
 import { AppError } from "../common/app-error.js";
-import { PRISMA } from "../prisma/prisma.module.js";
+import { APP_CONFIG, type AppConfig } from "../config/config.module.js";
 import type { AuthRequest } from "./auth.types.js";
 import { IS_PUBLIC, REQUIRED_ACTION } from "./decorators.js";
-import { ACCESS_TOKEN_AUDIENCE, ACCESS_TOKEN_ISSUER } from "./token.service.js";
+import { readSessionCookie, setSessionCookie } from "./session-cookie.js";
+import { SessionService } from "./session.service.js";
+
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /**
- * Garde GLOBALE : toute route exige un jeton d'accès valide, sauf @Public().
- * Les rôles sont relus en base à chaque requête (révocation immédiate), puis la
- * matrice §9 est appliquée si la route déclare @Can(action).
+ * Garde GLOBALE : toute route exige une session valide (cookie), sauf @Public().
+ * La matrice §9 est appliquée si la route déclare @Can(action) ; la propriété des données
+ * est vérifiée par OwnershipService dans les services.
  */
 @Injectable()
 export class AuthGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
-    private readonly jwt: JwtService,
-    @Inject(PRISMA) private readonly prisma: PrismaClient,
+    private readonly sessions: SessionService,
+    @Inject(APP_CONFIG) private readonly config: AppConfig,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
+    const http = context.switchToHttp();
+    const req = http.getRequest<AuthRequest>();
+    this.checkOrigin(req);
+
     const targets = [context.getHandler(), context.getClass()];
     if (this.reflector.getAllAndOverride<boolean>(IS_PUBLIC, targets)) return true;
 
-    const req = context.switchToHttp().getRequest<AuthRequest>();
-    const [scheme, token] = (req.headers.authorization ?? "").split(" ");
-    if (scheme !== "Bearer" || !token) throw unauthenticated();
-
-    let sub: string;
-    try {
-      const payload = await this.jwt.verifyAsync<{ sub: string }>(token, {
-        algorithms: ["HS256"],
-        issuer: ACCESS_TOKEN_ISSUER,
-        audience: ACCESS_TOKEN_AUDIENCE,
-      });
-      sub = payload.sub;
-    } catch {
-      throw unauthenticated();
+    const token = readSessionCookie(req, this.config);
+    const session = token ? await this.sessions.resolve(token) : null;
+    if (!token || !session) {
+      throw new AppError(401, "UNAUTHENTICATED", "Authentification requise.");
     }
-
-    const user = await this.prisma.user.findFirst({
-      where: { id: sub, status: "ACTIVE", deletedAt: null },
-      select: { id: true, roles: { select: { role: true, campusId: true } } },
-    });
-    if (!user) throw unauthenticated();
-    req.user = {
-      id: user.id,
-      roles: user.roles.map((r) => ({ role: r.role, campusId: r.campusId })),
-    };
+    if (session.renewedUntil) {
+      setSessionCookie(http.getResponse<Response>(), this.config, token, session.renewedUntil);
+    }
+    req.user = { id: session.userId, sessionId: session.sessionId, roles: session.roles };
 
     const action = this.reflector.getAllAndOverride<Action | undefined>(REQUIRED_ACTION, targets);
     if (!action) return true;
@@ -69,8 +59,17 @@ export class AuthGuard implements CanActivate {
     req.permission = { action, scope, campusIds };
     return true;
   }
-}
 
-function unauthenticated(): AppError {
-  return new AppError(401, "UNAUTHENTICATED", "Authentification requise.");
+  /**
+   * CSRF, en plus de SameSite=Lax : un navigateur envoie toujours Origin sur une requête
+   * qui modifie des données. Absent = appel de serveur à serveur (front, webhook).
+   */
+  private checkOrigin(req: Request): void {
+    const origin = req.get("origin");
+    if (SAFE_METHODS.has(req.method) || origin === undefined) return;
+    const sameHost = URL.canParse(origin) && new URL(origin).host === req.get("host");
+    if (!sameHost && !this.config.CORS_ORIGINS.includes(origin)) {
+      throw new AppError(403, "FORBIDDEN", "Origine non autorisée.");
+    }
+  }
 }

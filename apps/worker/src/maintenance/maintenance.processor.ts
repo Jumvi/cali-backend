@@ -7,7 +7,7 @@ import { PRISMA } from "../config/config.module.js";
 
 const DAY_MS = 24 * 3600 * 1000;
 
-/** Purge quotidienne (dossier §7.2) : codes OTP et refresh tokens expirés. */
+/** Purge quotidienne (dossier §7.2) : codes OTP et sessions expirés. */
 @Processor(MAINTENANCE_QUEUE)
 export class MaintenanceProcessor extends WorkerHost implements OnApplicationBootstrap {
   private readonly logger = new Logger(MaintenanceProcessor.name);
@@ -28,15 +28,15 @@ export class MaintenanceProcessor extends WorkerHost implements OnApplicationBoo
     );
   }
 
-  async process(): Promise<{ otp: number; refresh: number }> {
+  async process(): Promise<{ otp: number; sessions: number }> {
     const now = new Date();
-    const [otp, refresh] = await this.prisma.$transaction([
+    const [otp, sessions] = await this.prisma.$transaction([
       this.prisma.otpCode.deleteMany({
         where: { expiresAt: { lt: new Date(now.getTime() - DAY_MS) } },
       }),
-      this.prisma.refreshToken.deleteMany({ where: { expiresAt: { lt: now } } }),
+      this.prisma.authSession.deleteMany({ where: { expiresAt: { lt: now } } }),
     ]);
-    this.logger.log(`Purge : ${otp.count} codes OTP, ${refresh.count} refresh tokens`);
-    return { otp: otp.count, refresh: refresh.count };
+    this.logger.log(`Purge : ${otp.count} codes OTP, ${sessions.count} sessions`);
+    return { otp: otp.count, sessions: sessions.count };
   }
 }

@@ -9,6 +9,7 @@ export interface RoleGrant {
 
 export interface AuthUser {
   id: string;
+  sessionId: string;
   roles: RoleGrant[];
 }
 

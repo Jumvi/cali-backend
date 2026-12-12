@@ -1,7 +1,7 @@
 // CaliEnglish – schéma v1 (dossier technique §6-7).
 // Conventions : UUID v7, montants en centimes (Int) + devise, dates timestamptz UTC,
 // tables et colonnes en snake_case. Contraintes impossibles en Prisma (exclusion des
-// périodes de prix, audit_log en ajout seul) : voir les migrations SQL.
+// périodes de prix, journaux en ajout seul) : voir les migrations SQL.
 
 generator client {
   provider     = "prisma-client"
@@ -32,6 +32,17 @@ enum Role {
   ADMIN
 }
 
+enum SessionKind {
+  STUDENT // 30 jours glissants
+  STAFF // 12 h, mot de passe + TOTP
+}
+
+enum OtpPurpose {
+  SIGNUP
+  LOGIN
+  PASSWORD_RESET
+}
+
 enum UserStatus {
   ACTIVE
   SUSPENDED
@@ -60,6 +71,7 @@ enum SessionStatus {
 enum ClassMode {
   ONSITE
   ONLINE
+  BLENDED // PowerEnglish : en ligne + séances sur place
 }
 
 enum ClassStatus {
@@ -151,6 +163,15 @@ enum SponsorStatus {
   REJECTED
 }
 
+/// Auteur d'un changement de statut ou d'une action auditée.
+enum ActorType {
+  STUDENT
+  STAFF
+  COMPANY
+  PROVIDER // Makuta (webhook)
+  SYSTEM // worker, expiration automatique
+}
+
 enum NotificationChannel {
   SMS
   EMAIL
@@ -180,6 +201,7 @@ model Campus {
   prices          Price[]
   roleAssignments RoleAssignment[]
   teachers        Teacher[]
+  placementSlots  PlacementSlot[]
 
   @@map("campus")
 }
@@ -191,19 +213,24 @@ model ProgramFamily {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  programs Program[]
+  programs       Program[]
+  prices         Price[]
+  placementSlots PlacementSlot[]
 
   @@map("program_family")
 }
 
 model Program {
-  id          String   @id @default(uuid(7)) @db.Uuid
-  familyId    String   @map("family_id") @db.Uuid
+  id          String    @id @default(uuid(7)) @db.Uuid
+  familyId    String    @map("family_id") @db.Uuid
   name        String
   audience    Audience
   description String?
-  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  mode        ClassMode @default(ONSITE)
+  active      Boolean   @default(true)
+  sortOrder   Int       @default(0) @map("sort_order")
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   family ProgramFamily @relation(fields: [familyId], references: [id])
   levels Level[]
@@ -214,22 +241,47 @@ model Program {
 }
 
 model Level {
-  id              String      @id @default(uuid(7)) @db.Uuid
-  programId       String      @map("program_id") @db.Uuid
-  order           Int
-  name            String
-  format          LevelFormat @default(STANDARD)
-  durationWeeks   Int         @map("duration_weeks")
-  sessionsPerWeek Int         @map("sessions_per_week")
-  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String      @id @default(uuid(7)) @db.Uuid
+  programId         String      @map("program_id") @db.Uuid
+  order             Int
+  code              String // L1, L6_EC, A1, B1C…
+  name              String // libellé courant (historique : LevelLabel)
+  format            LevelFormat @default(STANDARD)
+  durationWeeks     Int         @map("duration_weeks")
+  sessionsPerWeek   Int         @map("sessions_per_week")
+  minutesPerSession Int?        @map("minutes_per_session")
+  cefr              String? // A1, A2, B1… (PowerEnglish)
+  units             Int?
+  active            Boolean     @default(true)
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  program Program @relation(fields: [programId], references: [id])
-  classes Class[]
-  prices  Price[]
+  program           Program            @relation(fields: [programId], references: [id])
+  classes           Class[]
+  prices            Price[]
+  labels            LevelLabel[]
+  orderItems        OrderItem[]
+  enrollments       Enrollment[]
+  placementBookings PlacementBooking[]
 
   @@unique([programId, order, format])
+  @@unique([programId, code, format])
   @@map("level")
+}
+
+/// Historique des libellés : « A1 (anciennement Niveau 2) ».
+model LevelLabel {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  levelId    String    @map("level_id") @db.Uuid
+  label      String
+  validFrom  DateTime  @map("valid_from") @db.Timestamptz(3)
+  validUntil DateTime? @map("valid_until") @db.Timestamptz(3)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  level Level @relation(fields: [levelId], references: [id], onDelete: Cascade)
+
+  @@index([levelId, validFrom])
+  @@map("level_label")
 }
 
 model Session {
@@ -243,7 +295,8 @@ model Session {
   createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  classes Class[]
+  classes              Class[]
+  postponedEnrollments Enrollment[]
 
   @@index([startsOn])
   @@map("session")
@@ -291,9 +344,13 @@ model Class {
 }
 
 /// Une seule ligne active par clé et par période : contrainte d'exclusion (migration SQL).
+/// COURSE : programme obligatoire. PLACEMENT_TEST : famille seule (CHECK en SQL).
 model Price {
   id         String       @id @default(uuid(7)) @db.Uuid
-  programId  String       @map("program_id") @db.Uuid
+  kind       OrderType
+  label      String
+  familyId   String?      @map("family_id") @db.Uuid
+  programId  String?      @map("program_id") @db.Uuid
   levelId    String?      @map("level_id") @db.Uuid
   format     LevelFormat?
   campusId   String?      @map("campus_id") @db.Uuid
@@ -304,26 +361,29 @@ model Price {
   createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt  DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  program Program @relation(fields: [programId], references: [id])
-  level   Level?  @relation(fields: [levelId], references: [id])
-  campus  Campus? @relation(fields: [campusId], references: [id])
+  family     ProgramFamily? @relation(fields: [familyId], references: [id])
+  program    Program?       @relation(fields: [programId], references: [id])
+  level      Level?         @relation(fields: [levelId], references: [id])
+  campus     Campus?        @relation(fields: [campusId], references: [id])
+  orderItems OrderItem[]
 
   @@map("price")
 }
 
 model Coupon {
-  id         String     @id @default(uuid(7)) @db.Uuid
-  code       String     @unique
-  type       CouponType
-  value      Int // pourcentage (0-100) ou centimes
-  currency   Currency?
-  maxUses    Int?       @map("max_uses")
-  usedCount  Int        @default(0) @map("used_count")
-  validFrom  DateTime?  @map("valid_from") @db.Timestamptz(3)
-  validUntil DateTime?  @map("valid_until") @db.Timestamptz(3)
-  scope      Json? // périmètre : programmes, campus…
-  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt  DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id            String     @id @default(uuid(7)) @db.Uuid
+  code          String     @unique @db.Citext
+  type          CouponType
+  value         Int // pourcentage (0-100) ou centimes
+  currency      Currency?
+  maxUses       Int?       @map("max_uses")
+  usedCount     Int        @default(0) @map("used_count")
+  maxPerStudent Int        @default(1) @map("max_per_student")
+  validFrom     DateTime?  @map("valid_from") @db.Timestamptz(3)
+  validUntil    DateTime?  @map("valid_until") @db.Timestamptz(3)
+  scope         Json? // périmètre : programmes, campus…
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   orders Order[]
 
@@ -333,23 +393,27 @@ model Coupon {
 // ───────────────────────────── 7.2 Personnes et accès ─────────────────────────────
 
 model User {
-  id                 String     @id @default(uuid(7)) @db.Uuid
-  phone              String?    @unique // E.164
-  email              String?    @unique
-  passwordHash       String?    @map("password_hash") // Argon2id, staff uniquement
-  totpSecretEnc      String?    @map("totp_secret_enc") // chiffré (AES-256-GCM)
-  status             UserStatus @default(ACTIVE)
-  lastLoginAt        DateTime?  @map("last_login_at") @db.Timestamptz(3)
-  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt          DateTime?  @map("deleted_at") @db.Timestamptz(3)
+  id            String     @id @default(uuid(7)) @db.Uuid
+  loginId       String     @unique @map("login_id") // identifiant CALI : CE27-00042
+  phone         String?    @unique // E.164
+  email         String?    @unique @db.Citext
+  firstName     String?    @map("first_name") // nul après une inscription par OTP
+  lastName      String?    @map("last_name")
+  passwordHash  String?    @map("password_hash") // Argon2id, staff uniquement
+  totpSecretEnc String?    @map("totp_secret_enc") // chiffré (AES-256-GCM)
+  status        UserStatus @default(ACTIVE)
+  lastLoginAt   DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  createdAt     DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt     DateTime?  @map("deleted_at") @db.Timestamptz(3)
 
   roles          RoleAssignment[]
   student        Student?
   teacher        Teacher?
   guardianOf     GuardianLink[]
   companyMembers CompanyMember[]
-  refreshTokens  RefreshToken[]
+  authSessions   AuthSession[]
+  notifications  Notification[]
 
   @@map("user")
 }
@@ -371,18 +435,20 @@ model RoleAssignment {
 }
 
 model Student {
-  id          String    @id @default(uuid(7)) @db.Uuid
-  userId      String?   @unique @map("user_id") @db.Uuid // nul : enfant géré par un parent
-  studentNo   String    @unique @map("student_no") // CE-AAAA-00001
-  firstName   String    @map("first_name")
-  lastName    String    @map("last_name")
-  postName    String?   @map("post_name")
-  birthDate   DateTime? @map("birth_date") @db.Date
-  sex         String?
-  profession  String?
-  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
-  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+  id         String    @id @default(uuid(7)) @db.Uuid
+  userId     String?   @unique @map("user_id") @db.Uuid // nul : enfant géré par un parent
+  studentNo  String    @unique @map("student_no") // CE27-00042 ; égal à User.loginId pour le titulaire du compte
+  firstName  String    @map("first_name")
+  lastName   String    @map("last_name")
+  postName   String?   @map("post_name")
+  birthDate  DateTime? @map("birth_date") @db.Date
+  sex        String?
+  profession String?
+  city       String?
+  commune    String?
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(3)
 
   user              User?              @relation(fields: [userId], references: [id])
   guardians         GuardianLink[]
@@ -410,12 +476,12 @@ model GuardianLink {
 }
 
 model Teacher {
-  id            String   @id @default(uuid(7)) @db.Uuid
-  userId        String   @unique @map("user_id") @db.Uuid
-  mainCampusId  String?  @map("main_campus_id") @db.Uuid
-  skills        String[]
-  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id           String   @id @default(uuid(7)) @db.Uuid
+  userId       String   @unique @map("user_id") @db.Uuid
+  mainCampusId String?  @map("main_campus_id") @db.Uuid
+  skills       String[]
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   user       User    @relation(fields: [userId], references: [id])
   mainCampus Campus? @relation(fields: [mainCampusId], references: [id])
@@ -456,63 +522,88 @@ model CompanyMember {
 }
 
 /// Code OTP haché (SHA-256 + sel), usage unique, 5 min, 5 essais. Purge quotidienne.
+/// `subject` : contact (SIGNUP) ou identifiant CALI saisi (LOGIN, PASSWORD_RESET), même
+/// inconnu, pour que la réponse ne révèle pas si un compte existe.
 model OtpCode {
-  id        String    @id @default(uuid(7)) @db.Uuid
-  phone     String
-  codeHash  String    @map("code_hash")
+  id        String     @id @default(uuid(7)) @db.Uuid
+  subject   String
+  purpose   OtpPurpose
+  codeHash  String     @map("code_hash")
   salt      String
-  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
-  attempts  Int       @default(0)
-  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime   @map("expires_at") @db.Timestamptz(3)
+  attempts  Int        @default(0)
+  usedAt    DateTime?  @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@index([phone])
+  @@index([subject, purpose])
   @@map("otp_code")
 }
 
-/// Refresh token rotatif : seul le hash est stocké. `familyId` regroupe une chaîne
-/// de rotations pour révoquer toute la famille en cas de réutilisation (vol).
-model RefreshToken {
-  id         String    @id @default(uuid(7)) @db.Uuid
-  userId     String    @map("user_id") @db.Uuid
-  familyId   String    @map("family_id") @db.Uuid
-  tokenHash  String    @unique @map("token_hash")
+/// Session de connexion (à ne pas confondre avec Session, la session de cours).
+/// Le jeton est dans un cookie httpOnly ; seul son HMAC est stocké.
+model AuthSession {
+  id         String      @id @default(uuid(7)) @db.Uuid
+  userId     String      @map("user_id") @db.Uuid
+  tokenHash  String      @unique @map("token_hash")
+  kind       SessionKind
   device     String?
-  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
-  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
-  replacedBy String?   @map("replaced_by") @db.Uuid
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  ip         String?
+  lastSeenAt DateTime    @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  expiresAt  DateTime    @map("expires_at") @db.Timestamptz(3)
+  revokedAt  DateTime?   @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([familyId])
-  @@map("refresh_token")
+  @@index([expiresAt])
+  @@map("auth_session")
+}
+
+/// Accès d'un développeur de l'équipe à la documentation de l'API (pnpm docs:access).
+/// Sans lien avec les comptes `user` : il ne donne aucun droit sur l'API.
+model DocsAccess {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  email     String    @unique
+  name      String
+  keyHash   String    @unique @map("key_hash") // HMAC : la clé n'est affichée qu'une fois
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("docs_access")
 }
 
 // ───────────────────────────── 7.3 Commandes, paiements, inscriptions ─────────────────────────────
 
 model Order {
-  id             String              @id @default(uuid(7)) @db.Uuid
-  number         String              @unique
-  studentId      String              @map("student_id") @db.Uuid
-  type           OrderType
-  classId        String?             @map("class_id") @db.Uuid // classe souhaitée
-  total          Int // centimes, calculé côté serveur
-  discount       Int                 @default(0)
-  currency       Currency            @default(USD)
-  couponId       String?             @map("coupon_id") @db.Uuid
-  companyId      String?             @map("company_id") @db.Uuid
-  status         OrderStatus         @default(PENDING)
-  internalStatus OrderInternalStatus @default(PROCESSING) @map("internal_status")
-  expiresAt      DateTime?           @map("expires_at") @db.Timestamptz(3)
-  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id              String              @id @default(uuid(7)) @db.Uuid
+  number          String              @unique
+  studentId       String              @map("student_id") @db.Uuid
+  type            OrderType
+  classId         String?             @map("class_id") @db.Uuid // classe souhaitée
+  placementSlotId String?             @map("placement_slot_id") @db.Uuid // créneau choisi (PLACEMENT_TEST)
+  placedById      String?             @map("placed_by_id") @db.Uuid // parent ou staff ayant passé la commande
+  subtotal        Int // centimes, avant remise
+  total           Int // net à payer = subtotal - discount, calculé côté serveur
+  discount        Int                 @default(0)
+  currency        Currency            @default(USD)
+  couponId        String?             @map("coupon_id") @db.Uuid
+  companyId       String?             @map("company_id") @db.Uuid
+  status          OrderStatus         @default(PENDING)
+  internalStatus  OrderInternalStatus @default(PROCESSING) @map("internal_status")
+  expiresAt       DateTime?           @map("expires_at") @db.Timestamptz(3)
+  completedAt     DateTime?           @map("completed_at") @db.Timestamptz(3)
+  cancelReason    String?             @map("cancel_reason")
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  student          Student           @relation(fields: [studentId], references: [id])
-  class            Class?            @relation(fields: [classId], references: [id])
-  coupon           Coupon?           @relation(fields: [couponId], references: [id])
-  company          Company?          @relation(fields: [companyId], references: [id])
+  student          Student              @relation(fields: [studentId], references: [id])
+  class            Class?               @relation(fields: [classId], references: [id])
+  coupon           Coupon?              @relation(fields: [couponId], references: [id])
+  company          Company?             @relation(fields: [companyId], references: [id])
+  placementSlot    PlacementSlot?       @relation(fields: [placementSlotId], references: [id])
+  statusHistory    OrderStatusHistory[]
   items            OrderItem[]
   payments         Payment[]
   receipts         Receipt[]
@@ -521,21 +612,49 @@ model Order {
   sponsorRequest   SponsorRequest?
 
   @@index([status, internalStatus])
+  @@index([studentId, createdAt])
+  @@index([expiresAt])
   @@map("order")
 }
 
+/// Copie figée du produit, du libellé et du prix au moment de l'achat.
 model OrderItem {
-  id        String   @id @default(uuid(7)) @db.Uuid
-  orderId   String   @map("order_id") @db.Uuid
-  label     String
-  unitPrice Int      @map("unit_price")
-  quantity  Int      @default(1)
-  reference Json? // niveau, test…
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  id         String   @id @default(uuid(7)) @db.Uuid
+  orderId    String   @map("order_id") @db.Uuid
+  levelId    String?  @map("level_id") @db.Uuid
+  priceId    String?  @map("price_id") @db.Uuid
+  label      String
+  levelLabel String?  @map("level_label") // libellé du niveau à la date d'achat
+  unitPrice  Int      @map("unit_price")
+  quantity   Int      @default(1)
+  reference  Json? // niveau, test…
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  order Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  level Level? @relation(fields: [levelId], references: [id])
+  price Price? @relation(fields: [priceId], references: [id])
 
   @@map("order_item")
+}
+
+/// RG-13 : chaque changement de statut garde l'auteur, la date et le motif.
+/// En AJOUT SEUL (trigger SQL), donc pas de suppression en cascade.
+model OrderStatusHistory {
+  id                 String               @id @default(uuid(7)) @db.Uuid
+  orderId            String               @map("order_id") @db.Uuid
+  fromStatus         OrderStatus?         @map("from_status")
+  toStatus           OrderStatus          @map("to_status")
+  fromInternalStatus OrderInternalStatus? @map("from_internal_status")
+  toInternalStatus   OrderInternalStatus  @map("to_internal_status")
+  actorType          ActorType            @map("actor_type")
+  actorId            String?              @map("actor_id") @db.Uuid
+  reason             String?
+  createdAt          DateTime             @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId, createdAt])
+  @@map("order_status_history")
 }
 
 model Payment {
@@ -544,30 +663,64 @@ model Payment {
   provider          PaymentProvider
   providerReference String?         @map("provider_reference")
   method            PaymentMethod
+  operator          String? // M-Pesa, Orange Money, Airtel Money, Visa…
+  payerPhone        String?         @map("payer_phone")
   amount            Int
   currency          Currency
   status            PaymentStatus   @default(INITIATED)
   idempotencyKey    String          @unique @map("idempotency_key")
   rawPayloadEnc     String?         @map("raw_payload_enc") // chiffré
+  proofKey          String?         @map("proof_key") // bordereau (paiement manuel), clé dans Spaces
+  declaredById      String?         @map("declared_by_id") @db.Uuid // staff ayant saisi le paiement
+  confirmedById     String?         @map("confirmed_by_id") @db.Uuid // finance l'ayant validé
+  confirmedAt       DateTime?       @map("confirmed_at") @db.Timestamptz(3)
+  failureReason     String?         @map("failure_reason")
   createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  order   Order    @relation(fields: [orderId], references: [id])
+  order   Order          @relation(fields: [orderId], references: [id])
   refunds Refund[]
+  events  PaymentEvent[]
 
   @@unique([provider, providerReference])
+  @@index([orderId])
+  @@index([status, createdAt])
   @@map("payment")
 }
 
+/// Journal brut des échanges avec le prestataire (webhooks, vérifications).
+/// `paymentId` nul : événement reçu sans paiement correspondant.
+model PaymentEvent {
+  id                String          @id @default(uuid(7)) @db.Uuid
+  paymentId         String?         @map("payment_id") @db.Uuid
+  provider          PaymentProvider
+  eventType         String          @map("event_type") // webhook, status_check, reconciliation
+  providerReference String?         @map("provider_reference")
+  signatureOk       Boolean?        @map("signature_ok")
+  payloadEnc        String          @map("payload_enc") // chiffré
+  receivedAt        DateTime        @default(now()) @map("received_at") @db.Timestamptz(3)
+  processedAt       DateTime?       @map("processed_at") @db.Timestamptz(3)
+
+  payment Payment? @relation(fields: [paymentId], references: [id])
+
+  @@index([paymentId])
+  @@index([providerReference])
+  @@map("payment_event")
+}
+
 model Refund {
-  id        String       @id @default(uuid(7)) @db.Uuid
-  paymentId String       @map("payment_id") @db.Uuid
-  amount    Int
-  reason    String
-  decidedBy String?      @map("decided_by") @db.Uuid
-  status    RefundStatus @default(REQUESTED)
-  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String       @id @default(uuid(7)) @db.Uuid
+  paymentId         String       @map("payment_id") @db.Uuid
+  amount            Int
+  currency          Currency
+  reason            String
+  requestedById     String       @map("requested_by_id") @db.Uuid
+  decidedBy         String?      @map("decided_by") @db.Uuid
+  status            RefundStatus @default(REQUESTED)
+  providerReference String?      @map("provider_reference")
+  paidAt            DateTime?    @map("paid_at") @db.Timestamptz(3)
+  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   payment Payment @relation(fields: [paymentId], references: [id])
 
@@ -586,39 +739,84 @@ model Receipt {
   @@map("receipt")
 }
 
-model Enrollment {
-  id         String           @id @default(uuid(7)) @db.Uuid
-  studentId  String           @map("student_id") @db.Uuid
-  classId    String           @map("class_id") @db.Uuid
-  orderId    String           @map("order_id") @db.Uuid
-  status     EnrollmentStatus @default(PENDING_ASSIGNMENT)
-  assignedBy String?          @map("assigned_by") @db.Uuid
-  assignedAt DateTime?        @map("assigned_at") @db.Timestamptz(3)
-  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt  DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+/// Compteurs des numéros lisibles (« cali_id:2027 », « order:2027 », « receipt:2027 »), à
+/// incrémenter dans la transaction qui crée la ligne.
+model Counter {
+  key   String @id
+  value Int    @default(0)
 
-  student Student @relation(fields: [studentId], references: [id])
-  class   Class   @relation(fields: [classId], references: [id])
-  order   Order   @relation(fields: [orderId], references: [id])
+  @@map("counter")
+}
+
+/// classe nulle : inscription à affecter (RG-07). ACTIVE exige une classe (CHECK en SQL).
+model Enrollment {
+  id                   String           @id @default(uuid(7)) @db.Uuid
+  studentId            String           @map("student_id") @db.Uuid
+  levelId              String           @map("level_id") @db.Uuid
+  classId              String?          @map("class_id") @db.Uuid
+  orderId              String           @map("order_id") @db.Uuid
+  status               EnrollmentStatus @default(PENDING_ASSIGNMENT)
+  assignedBy           String?          @map("assigned_by") @db.Uuid
+  assignedAt           DateTime?        @map("assigned_at") @db.Timestamptz(3)
+  postponedToSessionId String?          @map("postponed_to_session_id") @db.Uuid // RG-08
+  createdAt            DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt            DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student            Student  @relation(fields: [studentId], references: [id])
+  level              Level    @relation(fields: [levelId], references: [id])
+  class              Class?   @relation(fields: [classId], references: [id])
+  postponedToSession Session? @relation(fields: [postponedToSessionId], references: [id])
+  order              Order    @relation(fields: [orderId], references: [id])
 
   @@unique([studentId, classId])
+  @@index([classId])
   @@map("enrollment")
 }
 
+/// Créneau de test de niveau, propre à une famille de programmes.
+model PlacementSlot {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  campusId  String    @map("campus_id") @db.Uuid
+  familyId  String    @map("family_id") @db.Uuid
+  startsAt  DateTime  @map("starts_at") @db.Timestamptz(3)
+  endsAt    DateTime  @map("ends_at") @db.Timestamptz(3)
+  capacity  Int
+  mode      ClassMode @default(ONSITE)
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  campus   Campus             @relation(fields: [campusId], references: [id])
+  family   ProgramFamily      @relation(fields: [familyId], references: [id])
+  bookings PlacementBooking[]
+  orders   Order[]
+
+  @@index([campusId, startsAt])
+  @@map("placement_slot")
+}
+
 model PlacementBooking {
-  id          String          @id @default(uuid(7)) @db.Uuid
-  studentId   String          @map("student_id") @db.Uuid
-  slotAt      DateTime        @map("slot_at") @db.Timestamptz(3)
-  orderId     String?         @unique @map("order_id") @db.Uuid
-  status      PlacementStatus @default(BOOKED)
-  levelResult String?         @map("level_result")
-  evaluatorId String?         @map("evaluator_id") @db.Uuid
-  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id              String          @id @default(uuid(7)) @db.Uuid
+  studentId       String          @map("student_id") @db.Uuid
+  slotId          String          @map("slot_id") @db.Uuid
+  orderId         String?         @unique @map("order_id") @db.Uuid
+  status          PlacementStatus @default(BOOKED)
+  score           Int?
+  cefr            String?
+  assignedLevelId String?         @map("assigned_level_id") @db.Uuid // ouvre l'inscription à ce niveau
+  comment         String?
+  assessedAt      DateTime?       @map("assessed_at") @db.Timestamptz(3)
+  evaluatorId     String?         @map("evaluator_id") @db.Uuid
+  createdAt       DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  student Student @relation(fields: [studentId], references: [id])
-  order   Order?  @relation(fields: [orderId], references: [id])
+  student       Student       @relation(fields: [studentId], references: [id])
+  slot          PlacementSlot @relation(fields: [slotId], references: [id])
+  order         Order?        @relation(fields: [orderId], references: [id])
+  assignedLevel Level?        @relation(fields: [assignedLevelId], references: [id])
 
+  @@index([studentId])
+  @@index([slotId])
   @@map("placement_booking")
 }
 
@@ -641,16 +839,22 @@ model SponsorRequest {
 
 // ───────────────────────────── 7.4 Système ─────────────────────────────
 
+/// Le contenu envoyé n'est pas stocké : il peut contenir un code OTP.
 model Notification {
-  id          String              @id @default(uuid(7)) @db.Uuid
-  recipient   String // téléphone E.164 ou e-mail
-  channel     NotificationChannel
-  template    String
-  status      NotificationStatus  @default(QUEUED)
-  attempts    Int                 @default(0)
-  error       String?
-  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
-  updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+  id                String              @id @default(uuid(7)) @db.Uuid
+  userId            String?             @map("user_id") @db.Uuid
+  recipient         String // téléphone E.164 ou e-mail
+  channel           NotificationChannel
+  template          String
+  status            NotificationStatus  @default(QUEUED)
+  attempts          Int                 @default(0)
+  error             String?
+  providerReference String?             @map("provider_reference")
+  sentAt            DateTime?           @map("sent_at") @db.Timestamptz(3)
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user User? @relation(fields: [userId], references: [id])
 
   @@index([status])
   @@map("notification")
@@ -658,15 +862,17 @@ model Notification {
 
 /// Journal en AJOUT SEUL (trigger SQL qui refuse UPDATE et DELETE). Conservé 2 ans.
 model AuditLog {
-  id        String   @id @default(uuid(7)) @db.Uuid
-  actorId   String?  @map("actor_id") @db.Uuid
+  id        String     @id @default(uuid(7)) @db.Uuid
+  actorType ActorType? @map("actor_type")
+  actorId   String?    @map("actor_id") @db.Uuid
   action    String
   entity    String
-  entityId  String?  @map("entity_id")
+  entityId  String?    @map("entity_id")
   before    Json?
   after     Json?
   ip        String?
-  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  userAgent String?    @map("user_agent")
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([entity, entityId])
   @@index([createdAt])

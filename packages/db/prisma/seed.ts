@@ -51,6 +51,7 @@ for (let order = 1; order <= 6; order++) {
     create: {
       programId: adult.id,
       order,
+      code: `L${order}`,
       name: `Niveau ${order}`,
       durationWeeks: 8,
       sessionsPerWeek: 3,
@@ -61,7 +62,42 @@ if ((await prisma.timeSlot.count()) === 0) {
   await prisma.timeSlot.createMany({ data: slots });
 }
 
+// Prix et créneau de test FICTIFS (la contrainte d'exclusion interdit tout doublon de période).
+const validFrom = new Date("2026-01-01T00:00:00Z");
+if ((await prisma.price.count()) === 0) {
+  await prisma.price.createMany({
+    data: [
+      {
+        kind: "COURSE",
+        label: "Anglais général adultes",
+        programId: adult.id,
+        amount: 10_000,
+        validFrom,
+      },
+      {
+        kind: "PLACEMENT_TEST",
+        label: "Test de niveau Classic",
+        familyId: classic.id,
+        amount: 1_000,
+        validFrom,
+      },
+    ],
+  });
+}
+if ((await prisma.placementSlot.count()) === 0) {
+  const gombe = await prisma.campus.findUniqueOrThrow({ where: { code: "GOMBE" } });
+  await prisma.placementSlot.create({
+    data: {
+      campusId: gombe.id,
+      familyId: classic.id,
+      startsAt: new Date("2027-01-09T08:00:00Z"),
+      endsAt: new Date("2027-01-09T10:00:00Z"),
+      capacity: 20,
+    },
+  });
+}
+
 console.info(
-  `Seed : ${campuses.length} campus, ${families.length} familles, 6 niveaux, ${slots.length} créneaux.`,
+  `Seed : ${campuses.length} campus, ${families.length} familles, 6 niveaux, ${slots.length} créneaux, 2 prix, 1 créneau de test.`,
 );
 await prisma.$disconnect();
