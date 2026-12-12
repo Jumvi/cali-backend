@@ -4,6 +4,7 @@
 
 ## Vérifications
 
+- [ ] Cible : `develop` (ou promotion `develop` → `staging` → `prod`, fusionnée par « merge commit »)
 - [ ] `pnpm check` passe en local
 - [ ] Aucun secret, aucune donnée personnelle réelle dans le code ou les captures
 - [ ] Nouvelle variable d'environnement ajoutée au schéma `config/env.ts` et à `.env.example`

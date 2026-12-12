@@ -1,0 +1,59 @@
+# Parcours obligatoire : branche de travail → develop → staging → prod.
+# Fichier séparé de ci.yml pour réagir aussi à « edited » (changement de la branche cible d'une PR).
+name: parcours
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [staging, prod]
+
+permissions:
+  contents: read
+
+jobs:
+  parcours:
+    name: Parcours develop → staging → prod
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Origine de la pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.base_ref }}
+          HEAD: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          refuse() { echo "::error::$1"; exit 1; }
+          # Un fork peut nommer sa branche « develop » : seules celles de ce dépôt comptent.
+          [ "$HEAD_REPO" = "$REPO" ] || HEAD="fork:$HEAD"
+          case "$BASE" in
+            prod) [ "$HEAD" = staging ] || refuse "prod ne reçoit que staging (ici : $HEAD)." ;;
+            staging) [ "$HEAD" = develop ] || refuse "staging ne reçoit que develop (ici : $HEAD)." ;;
+            main) refuse "main n'est plus utilisée : viser develop." ;;
+            develop)
+              case "$HEAD" in
+                staging | prod | main) refuse "develop reçoit des branches de travail, pas $HEAD." ;;
+              esac ;;
+          esac
+          echo "$HEAD → $BASE : parcours respecté."
+
+      # Rattrape un push direct, ou une fusion « squash » qui réécrit les commits.
+      - if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Commits passés par la branche précédente
+        if: github.event_name == 'push'
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if [ "$BRANCH" = prod ]; then previous=staging; else previous=develop; fi
+          skipped=$(git log --no-merges --oneline "origin/$previous..HEAD")
+          if [ -n "$skipped" ]; then
+            echo "::error::Des commits de $BRANCH ne sont pas passés par $previous."
+            echo "$skipped"
+            exit 1
+          fi
