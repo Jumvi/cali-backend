@@ -19,8 +19,10 @@ COPY apps/api ./apps/api
 RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm install --frozen-lockfile --offline --filter "@cali/api..."
 RUN pnpm --filter "@cali/api..." build
-# Dossier autonome : dist + dépendances de production uniquement
-RUN pnpm deploy --filter "@cali/api" --prod --legacy /out
+# Dossier autonome : dist + dépendances de production uniquement.
+# Pas de --legacy : il ignore le lockfile et pourrait livrer des versions non auditées.
+RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
+    pnpm deploy --filter "@cali/api" --prod --offline --config.inject-workspace-packages=true /out
 
 # 3. Image finale minimale
 FROM node:24.24.0-alpine3.25 AS runtime
