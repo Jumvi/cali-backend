@@ -1,0 +1,2 @@
+# Message au format Conventional Commits : <type>(<portée>)?: <sujet>
+pnpm exec commitlint --edit "$1"

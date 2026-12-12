@@ -1,0 +1,20 @@
+# Détection de secrets (pre-commit + CI). Règles officielles + règles CALI.
+title = "CaliEnglish API"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "makuta-key"
+description = "Clé ou secret Makuta"
+regex = '''(?i)makuta[_-]?(api[_-]?)?(key|secret|token)\s*[:=]\s*['"]?[A-Za-z0-9_\-]{16,}'''
+keywords = ["makuta"]
+
+[allowlist]
+description = "Fichiers sans secrets réels ; valeurs factices marquées dev_only / ci_only (refusées en production par config/env.ts)"
+paths = ['''pnpm-lock\.yaml''', '''\.env(\.docker)?\.example$''', '''node_modules/''', '''coverage/''', '''dist/''', '''src/generated/''']
+regexes = [
+  '''(?i)\b\w*(dev|ci)_only\w*\b''',
+  # Tag d'image Docker : « valkey:9-alpine3.25 » est lu comme « key: <secret> ».
+  '''^\d+(\.\d+)*-alpine\d+\.\d+$''',
+]

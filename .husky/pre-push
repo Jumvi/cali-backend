@@ -1,0 +1,22 @@
+# Contrôles BLOQUANTS avant chaque push (rejoués en CI).
+set -e
+
+# 1. Pas de push direct sur main : tout passe par une pull request revue.
+while read -r _local_ref _local_sha remote_ref _remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "✖ Push direct sur main interdit. Créez une branche et ouvrez une pull request."
+    exit 1
+  fi
+done
+
+# 2. Tests unitaires + couverture, puis tests d'intégration (docker compose requis).
+pnpm test
+if docker compose -f infra/compose/docker-compose.yml ps --status running --services 2>/dev/null | grep -q postgres; then
+  pnpm test:int
+else
+  echo "⚠ Infra locale arrêtée (pnpm infra:up) : tests d'intégration laissés à la CI."
+fi
+
+# 3. Dépendances de production sans vulnérabilité haute/critique, puis build.
+pnpm audit:deps
+pnpm build

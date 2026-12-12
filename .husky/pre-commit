@@ -1,0 +1,16 @@
+# Contrôles BLOQUANTS avant chaque commit (rejoués en CI).
+set -e
+
+# 1. Secrets : aucun jeton, clé ou mot de passe ne doit entrer dans l'historique.
+if ! command -v gitleaks >/dev/null 2>&1; then
+  echo "✖ gitleaks est requis pour commiter. Installation : brew install gitleaks"
+  echo "  (Linux : https://github.com/gitleaks/gitleaks#installing)"
+  exit 1
+fi
+gitleaks git --pre-commit --staged --redact --no-banner --exit-code 1
+
+# 2. Lint (0 warning) + formatage, sur les fichiers indexés uniquement.
+pnpm exec lint-staged
+
+# 3. Types : tout le projet (une modification peut casser un autre fichier).
+pnpm typecheck

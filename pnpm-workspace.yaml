@@ -1,0 +1,16 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Scripts d'installation autorisés (binaires natifs indispensables) ; tous les autres sont bloqués.
+onlyBuiltDependencies:
+  - "@prisma/engines"
+  - prisma
+  - argon2
+  - "@swc/core"
+  - esbuild
+
+# Correctifs de sécurité sur des dépendances transitives ; à retirer dès que le parent est à jour.
+overrides:
+  # GHSA-7589-6fvf-x4pw (ReDoS) : @prisma/config épingle effect 3.20.0.
+  "@prisma/config>effect": 3.22.5

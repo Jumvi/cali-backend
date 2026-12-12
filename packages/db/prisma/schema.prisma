@@ -1,0 +1,683 @@
+// CaliEnglish – schéma v1 (dossier technique §6-7).
+// Conventions : UUID v7, montants en centimes (Int) + devise, dates timestamptz UTC,
+// tables et colonnes en snake_case. Contraintes impossibles en Prisma (exclusion des
+// périodes de prix, audit_log en ajout seul) : voir les migrations SQL.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "esm"
+  runtime      = "nodejs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ───────────────────────────── Énumérations ─────────────────────────────
+
+enum Currency {
+  USD
+  CDF
+}
+
+enum Role {
+  STUDENT // étudiant ou parent
+  TEACHER
+  EVALUATOR
+  ENROLLMENT // agent des inscriptions
+  FINANCE
+  COMPANY
+  MANAGEMENT // direction
+  ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DISABLED
+}
+
+enum Audience {
+  ADULT
+  TEEN
+  CHILD
+}
+
+enum LevelFormat {
+  STANDARD
+  ADAPTED
+  CUSTOM
+}
+
+enum SessionStatus {
+  DRAFT
+  OPEN
+  CLOSED
+  ARCHIVED
+}
+
+enum ClassMode {
+  ONSITE
+  ONLINE
+}
+
+enum ClassStatus {
+  PLANNED
+  OPEN
+  FULL
+  CANCELLED
+  COMPLETED
+}
+
+enum CouponType {
+  PERCENT
+  AMOUNT
+}
+
+enum OrderType {
+  COURSE
+  PLACEMENT_TEST
+}
+
+/// Statut vu par l'étudiant (paiement).
+enum OrderStatus {
+  PENDING
+  AWAITING_PAYMENT
+  PENDING_SPONSOR_APPROVAL
+  COMPLETED
+  PAYMENT_FAILED
+  EXPIRED
+  CANCELLED
+}
+
+/// Statut de traitement par le staff.
+enum OrderInternalStatus {
+  PROCESSING
+  AWAITING_PAYMENT_CONFIRMATION
+  AWAITING_ADMIN_ACTION
+  READY_FOR_ENROLLMENT
+  POSTPONED
+  REFUNDED
+  CANCELLED
+}
+
+enum PaymentProvider {
+  MAKUTA
+  CASH
+  TRANSFER
+}
+
+enum PaymentMethod {
+  MOBILE_MONEY
+  CARD
+  CASH
+  BANK_TRANSFER
+}
+
+enum PaymentStatus {
+  INITIATED
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum RefundStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+  PAID
+}
+
+enum EnrollmentStatus {
+  PENDING_ASSIGNMENT
+  ACTIVE
+  POSTPONED
+  CANCELLED
+  COMPLETED
+}
+
+enum PlacementStatus {
+  BOOKED
+  ATTENDED
+  NO_SHOW
+  CANCELLED
+}
+
+enum SponsorStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum NotificationChannel {
+  SMS
+  EMAIL
+}
+
+enum NotificationStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+// ───────────────────────────── 7.1 Référentiel ─────────────────────────────
+
+model Campus {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  code      String    @unique
+  name      String
+  city      String
+  address   String?
+  isOnline  Boolean   @default(false) @map("is_online")
+  active    Boolean   @default(true)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  classes         Class[]
+  prices          Price[]
+  roleAssignments RoleAssignment[]
+  teachers        Teacher[]
+
+  @@map("campus")
+}
+
+model ProgramFamily {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  code      String   @unique // CLASSIC, POWER_ENGLISH, EXAM_PREP
+  name      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  programs Program[]
+
+  @@map("program_family")
+}
+
+model Program {
+  id          String   @id @default(uuid(7)) @db.Uuid
+  familyId    String   @map("family_id") @db.Uuid
+  name        String
+  audience    Audience
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  family ProgramFamily @relation(fields: [familyId], references: [id])
+  levels Level[]
+  prices Price[]
+
+  @@unique([familyId, name])
+  @@map("program")
+}
+
+model Level {
+  id              String      @id @default(uuid(7)) @db.Uuid
+  programId       String      @map("program_id") @db.Uuid
+  order           Int
+  name            String
+  format          LevelFormat @default(STANDARD)
+  durationWeeks   Int         @map("duration_weeks")
+  sessionsPerWeek Int         @map("sessions_per_week")
+  createdAt       DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt       DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  program Program @relation(fields: [programId], references: [id])
+  classes Class[]
+  prices  Price[]
+
+  @@unique([programId, order, format])
+  @@map("level")
+}
+
+model Session {
+  id                String        @id @default(uuid(7)) @db.Uuid
+  name              String
+  startsOn          DateTime      @map("starts_on") @db.Date
+  endsOn            DateTime      @map("ends_on") @db.Date
+  enrollmentOpensAt DateTime      @map("enrollment_opens_at") @db.Timestamptz(3)
+  enrollmentEndsAt  DateTime      @map("enrollment_ends_at") @db.Timestamptz(3)
+  status            SessionStatus @default(DRAFT)
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  classes Class[]
+
+  @@index([startsOn])
+  @@map("session")
+}
+
+model TimeSlot {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  days      Int[] // 1 = lundi … 7 = dimanche (ISO 8601)
+  startTime String   @map("start_time") // "HH:MM", heure de Kinshasa
+  endTime   String   @map("end_time")
+  label     String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  classes Class[]
+
+  @@map("time_slot")
+}
+
+model Class {
+  id         String      @id @default(uuid(7)) @db.Uuid
+  sessionId  String      @map("session_id") @db.Uuid
+  levelId    String      @map("level_id") @db.Uuid
+  campusId   String      @map("campus_id") @db.Uuid
+  timeSlotId String      @map("time_slot_id") @db.Uuid
+  teacherId  String?     @map("teacher_id") @db.Uuid
+  capacity   Int
+  mode       ClassMode   @default(ONSITE)
+  zoomUrl    String?     @map("zoom_url")
+  status     ClassStatus @default(PLANNED)
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime    @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt  DateTime?   @map("deleted_at") @db.Timestamptz(3)
+
+  session     Session      @relation(fields: [sessionId], references: [id])
+  level       Level        @relation(fields: [levelId], references: [id])
+  campus      Campus       @relation(fields: [campusId], references: [id])
+  timeSlot    TimeSlot     @relation(fields: [timeSlotId], references: [id])
+  teacher     Teacher?     @relation(fields: [teacherId], references: [id])
+  enrollments Enrollment[]
+  orders      Order[]
+
+  @@index([sessionId, campusId, levelId])
+  @@map("class")
+}
+
+/// Une seule ligne active par clé et par période : contrainte d'exclusion (migration SQL).
+model Price {
+  id         String       @id @default(uuid(7)) @db.Uuid
+  programId  String       @map("program_id") @db.Uuid
+  levelId    String?      @map("level_id") @db.Uuid
+  format     LevelFormat?
+  campusId   String?      @map("campus_id") @db.Uuid
+  amount     Int // centimes
+  currency   Currency     @default(USD)
+  validFrom  DateTime     @map("valid_from") @db.Timestamptz(3)
+  validUntil DateTime?    @map("valid_until") @db.Timestamptz(3)
+  createdAt  DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  program Program @relation(fields: [programId], references: [id])
+  level   Level?  @relation(fields: [levelId], references: [id])
+  campus  Campus? @relation(fields: [campusId], references: [id])
+
+  @@map("price")
+}
+
+model Coupon {
+  id         String     @id @default(uuid(7)) @db.Uuid
+  code       String     @unique
+  type       CouponType
+  value      Int // pourcentage (0-100) ou centimes
+  currency   Currency?
+  maxUses    Int?       @map("max_uses")
+  usedCount  Int        @default(0) @map("used_count")
+  validFrom  DateTime?  @map("valid_from") @db.Timestamptz(3)
+  validUntil DateTime?  @map("valid_until") @db.Timestamptz(3)
+  scope      Json? // périmètre : programmes, campus…
+  createdAt  DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  orders Order[]
+
+  @@map("coupon")
+}
+
+// ───────────────────────────── 7.2 Personnes et accès ─────────────────────────────
+
+model User {
+  id                 String     @id @default(uuid(7)) @db.Uuid
+  phone              String?    @unique // E.164
+  email              String?    @unique
+  passwordHash       String?    @map("password_hash") // Argon2id, staff uniquement
+  totpSecretEnc      String?    @map("totp_secret_enc") // chiffré (AES-256-GCM)
+  status             UserStatus @default(ACTIVE)
+  lastLoginAt        DateTime?  @map("last_login_at") @db.Timestamptz(3)
+  createdAt          DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt          DateTime   @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt          DateTime?  @map("deleted_at") @db.Timestamptz(3)
+
+  roles          RoleAssignment[]
+  student        Student?
+  teacher        Teacher?
+  guardianOf     GuardianLink[]
+  companyMembers CompanyMember[]
+  refreshTokens  RefreshToken[]
+
+  @@map("user")
+}
+
+/// campus nul = tous les campus. Unicité gérée par index partiel (migration SQL)
+/// car PostgreSQL considère deux NULL comme distincts.
+model RoleAssignment {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  role      Role
+  campusId  String?  @map("campus_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campus Campus? @relation(fields: [campusId], references: [id])
+
+  @@unique([userId, role, campusId])
+  @@map("role_assignment")
+}
+
+model Student {
+  id          String    @id @default(uuid(7)) @db.Uuid
+  userId      String?   @unique @map("user_id") @db.Uuid // nul : enfant géré par un parent
+  studentNo   String    @unique @map("student_no") // CE-AAAA-00001
+  firstName   String    @map("first_name")
+  lastName    String    @map("last_name")
+  postName    String?   @map("post_name")
+  birthDate   DateTime? @map("birth_date") @db.Date
+  sex         String?
+  profession  String?
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  deletedAt   DateTime? @map("deleted_at") @db.Timestamptz(3)
+
+  user              User?              @relation(fields: [userId], references: [id])
+  guardians         GuardianLink[]
+  orders            Order[]
+  enrollments       Enrollment[]
+  placementBookings PlacementBooking[]
+  sponsorRequests   SponsorRequest[]
+  companyMembers    CompanyMember[]
+
+  @@map("student")
+}
+
+model GuardianLink {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  guardianId   String   @map("guardian_id") @db.Uuid
+  studentId    String   @map("student_id") @db.Uuid
+  relationship String
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  guardian User    @relation(fields: [guardianId], references: [id])
+  student  Student @relation(fields: [studentId], references: [id])
+
+  @@unique([guardianId, studentId])
+  @@map("guardian_link")
+}
+
+model Teacher {
+  id            String   @id @default(uuid(7)) @db.Uuid
+  userId        String   @unique @map("user_id") @db.Uuid
+  mainCampusId  String?  @map("main_campus_id") @db.Uuid
+  skills        String[]
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  user       User    @relation(fields: [userId], references: [id])
+  mainCampus Campus? @relation(fields: [mainCampusId], references: [id])
+  classes    Class[]
+
+  @@map("teacher")
+}
+
+model Company {
+  id           String   @id @default(uuid(7)) @db.Uuid
+  legalName    String   @map("legal_name")
+  contactName  String?  @map("contact_name")
+  billingEmail String?  @map("billing_email")
+  terms        String?
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  members         CompanyMember[]
+  orders          Order[]
+  sponsorRequests SponsorRequest[]
+
+  @@map("company")
+}
+
+/// Un membre est soit un valideur (userId), soit un employé (studentId).
+model CompanyMember {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  companyId String   @map("company_id") @db.Uuid
+  userId    String?  @map("user_id") @db.Uuid
+  studentId String?  @map("student_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  company Company  @relation(fields: [companyId], references: [id])
+  user    User?    @relation(fields: [userId], references: [id])
+  student Student? @relation(fields: [studentId], references: [id])
+
+  @@map("company_member")
+}
+
+/// Code OTP haché (SHA-256 + sel), usage unique, 5 min, 5 essais. Purge quotidienne.
+model OtpCode {
+  id        String    @id @default(uuid(7)) @db.Uuid
+  phone     String
+  codeHash  String    @map("code_hash")
+  salt      String
+  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
+  attempts  Int       @default(0)
+  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([phone])
+  @@map("otp_code")
+}
+
+/// Refresh token rotatif : seul le hash est stocké. `familyId` regroupe une chaîne
+/// de rotations pour révoquer toute la famille en cas de réutilisation (vol).
+model RefreshToken {
+  id         String    @id @default(uuid(7)) @db.Uuid
+  userId     String    @map("user_id") @db.Uuid
+  familyId   String    @map("family_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  device     String?
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
+  replacedBy String?   @map("replaced_by") @db.Uuid
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_token")
+}
+
+// ───────────────────────────── 7.3 Commandes, paiements, inscriptions ─────────────────────────────
+
+model Order {
+  id             String              @id @default(uuid(7)) @db.Uuid
+  number         String              @unique
+  studentId      String              @map("student_id") @db.Uuid
+  type           OrderType
+  classId        String?             @map("class_id") @db.Uuid // classe souhaitée
+  total          Int // centimes, calculé côté serveur
+  discount       Int                 @default(0)
+  currency       Currency            @default(USD)
+  couponId       String?             @map("coupon_id") @db.Uuid
+  companyId      String?             @map("company_id") @db.Uuid
+  status         OrderStatus         @default(PENDING)
+  internalStatus OrderInternalStatus @default(PROCESSING) @map("internal_status")
+  expiresAt      DateTime?           @map("expires_at") @db.Timestamptz(3)
+  createdAt      DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt      DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student          Student           @relation(fields: [studentId], references: [id])
+  class            Class?            @relation(fields: [classId], references: [id])
+  coupon           Coupon?           @relation(fields: [couponId], references: [id])
+  company          Company?          @relation(fields: [companyId], references: [id])
+  items            OrderItem[]
+  payments         Payment[]
+  receipts         Receipt[]
+  enrollments      Enrollment[]
+  placementBooking PlacementBooking?
+  sponsorRequest   SponsorRequest?
+
+  @@index([status, internalStatus])
+  @@map("order")
+}
+
+model OrderItem {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  orderId   String   @map("order_id") @db.Uuid
+  label     String
+  unitPrice Int      @map("unit_price")
+  quantity  Int      @default(1)
+  reference Json? // niveau, test…
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@map("order_item")
+}
+
+model Payment {
+  id                String          @id @default(uuid(7)) @db.Uuid
+  orderId           String          @map("order_id") @db.Uuid
+  provider          PaymentProvider
+  providerReference String?         @map("provider_reference")
+  method            PaymentMethod
+  amount            Int
+  currency          Currency
+  status            PaymentStatus   @default(INITIATED)
+  idempotencyKey    String          @unique @map("idempotency_key")
+  rawPayloadEnc     String?         @map("raw_payload_enc") // chiffré
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt         DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  order   Order    @relation(fields: [orderId], references: [id])
+  refunds Refund[]
+
+  @@unique([provider, providerReference])
+  @@map("payment")
+}
+
+model Refund {
+  id        String       @id @default(uuid(7)) @db.Uuid
+  paymentId String       @map("payment_id") @db.Uuid
+  amount    Int
+  reason    String
+  decidedBy String?      @map("decided_by") @db.Uuid
+  status    RefundStatus @default(REQUESTED)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime     @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  payment Payment @relation(fields: [paymentId], references: [id])
+
+  @@map("refund")
+}
+
+model Receipt {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  orderId   String   @map("order_id") @db.Uuid
+  number    String   @unique
+  pdfKey    String?  @map("pdf_key") // clé de l'objet dans Spaces
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  order Order @relation(fields: [orderId], references: [id])
+
+  @@map("receipt")
+}
+
+model Enrollment {
+  id         String           @id @default(uuid(7)) @db.Uuid
+  studentId  String           @map("student_id") @db.Uuid
+  classId    String           @map("class_id") @db.Uuid
+  orderId    String           @map("order_id") @db.Uuid
+  status     EnrollmentStatus @default(PENDING_ASSIGNMENT)
+  assignedBy String?          @map("assigned_by") @db.Uuid
+  assignedAt DateTime?        @map("assigned_at") @db.Timestamptz(3)
+  createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime         @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student Student @relation(fields: [studentId], references: [id])
+  class   Class   @relation(fields: [classId], references: [id])
+  order   Order   @relation(fields: [orderId], references: [id])
+
+  @@unique([studentId, classId])
+  @@map("enrollment")
+}
+
+model PlacementBooking {
+  id          String          @id @default(uuid(7)) @db.Uuid
+  studentId   String          @map("student_id") @db.Uuid
+  slotAt      DateTime        @map("slot_at") @db.Timestamptz(3)
+  orderId     String?         @unique @map("order_id") @db.Uuid
+  status      PlacementStatus @default(BOOKED)
+  levelResult String?         @map("level_result")
+  evaluatorId String?         @map("evaluator_id") @db.Uuid
+  createdAt   DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime        @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  student Student @relation(fields: [studentId], references: [id])
+  order   Order?  @relation(fields: [orderId], references: [id])
+
+  @@map("placement_booking")
+}
+
+model SponsorRequest {
+  id         String        @id @default(uuid(7)) @db.Uuid
+  companyId  String        @map("company_id") @db.Uuid
+  studentId  String        @map("student_id") @db.Uuid
+  orderId    String        @unique @map("order_id") @db.Uuid
+  status     SponsorStatus @default(PENDING)
+  approvedBy String?       @map("approved_by") @db.Uuid
+  createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt  DateTime      @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  company Company @relation(fields: [companyId], references: [id])
+  student Student @relation(fields: [studentId], references: [id])
+  order   Order   @relation(fields: [orderId], references: [id])
+
+  @@map("sponsor_request")
+}
+
+// ───────────────────────────── 7.4 Système ─────────────────────────────
+
+model Notification {
+  id          String              @id @default(uuid(7)) @db.Uuid
+  recipient   String // téléphone E.164 ou e-mail
+  channel     NotificationChannel
+  template    String
+  status      NotificationStatus  @default(QUEUED)
+  attempts    Int                 @default(0)
+  error       String?
+  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime            @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@index([status])
+  @@map("notification")
+}
+
+/// Journal en AJOUT SEUL (trigger SQL qui refuse UPDATE et DELETE). Conservé 2 ans.
+model AuditLog {
+  id        String   @id @default(uuid(7)) @db.Uuid
+  actorId   String?  @map("actor_id") @db.Uuid
+  action    String
+  entity    String
+  entityId  String?  @map("entity_id")
+  before    Json?
+  after     Json?
+  ip        String?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([entity, entityId])
+  @@index([createdAt])
+  @@map("audit_log")
+}
+
+model Setting {
+  key       String   @id
+  value     Json
+  updatedBy String?  @map("updated_by") @db.Uuid
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@map("setting")
+}

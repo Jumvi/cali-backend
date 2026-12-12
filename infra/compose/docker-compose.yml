@@ -1,0 +1,91 @@
+# Environnement de DÉVELOPPEMENT local (dossier technique §4).
+#   pnpm infra:up      → services d'infrastructure seuls (l'API tourne avec pnpm dev)
+#   docker compose -f infra/compose/docker-compose.yml --profile app up -d --build
+#                      → infrastructure + api + worker en conteneurs (comme la recette)
+# Identifiants de développement uniquement : jamais réutilisés en recette ou production.
+name: cali
+
+services:
+  postgres:
+    image: postgres:17.12-alpine3.24
+    environment:
+      POSTGRES_USER: cali
+      POSTGRES_PASSWORD: cali_dev_only
+      POSTGRES_DB: cali
+    ports: ["127.0.0.1:5433:5432"] # 5433 : évite un PostgreSQL local éventuel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres-init.sql:/docker-entrypoint-initdb.d/10-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cali -d cali"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  valkey:
+    image: valkey/valkey:9-alpine3.25
+    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "cali_dev_only"]
+    ports: ["127.0.0.1:6379:6379"]
+    volumes: [valkeydata:/data]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "-a", "cali_dev_only", "--no-auth-warning", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Stockage objet compatible S3 (équivalent local de DigitalOcean Spaces).
+  s3:
+    image: rustfs/rustfs:1.0.7
+    environment:
+      RUSTFS_ACCESS_KEY: cali_dev_only
+      RUSTFS_SECRET_KEY: cali_dev_only_secret
+      RUSTFS_CONSOLE_ENABLE: "true"
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: [s3data:/data]
+
+  # Capture tous les e-mails envoyés en local : http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:v1.35.0
+    ports: ["127.0.0.1:1025:1025", "127.0.0.1:8025:8025"]
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    profiles: [app]
+    build:
+      context: ../..
+      dockerfile: infra/docker/api.Dockerfile
+    image: cali-api:local
+    env_file: [../../.env.docker]
+    ports: ["127.0.0.1:4000:4000"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+  worker:
+    profiles: [app]
+    build:
+      context: ../..
+      dockerfile: infra/docker/worker.Dockerfile
+    image: cali-worker:local
+    env_file: [../../.env.docker]
+    depends_on:
+      postgres: { condition: service_healthy }
+      valkey: { condition: service_healthy }
+      mailpit: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+
+volumes:
+  pgdata:
+  valkeydata:
+  s3data:
