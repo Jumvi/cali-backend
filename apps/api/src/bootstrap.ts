@@ -1,9 +1,10 @@
 import type { INestApplication } from "@nestjs/common";
-import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
+import { SwaggerModule } from "@nestjs/swagger";
 import cookieParser from "cookie-parser";
 import type { Express } from "express";
 import helmet from "helmet";
 import { Logger } from "nestjs-pino";
+import { buildOpenApi } from "./common/openapi.js";
 import { APP_CONFIG, type AppConfig } from "./config/config.module.js";
 
 /** Réglages HTTP communs à main.ts et aux tests d'intégration. */
@@ -21,11 +22,7 @@ export function configureApp(app: INestApplication): AppConfig {
 
   // Documentation OpenAPI : hors production uniquement (dossier §8).
   if (config.NODE_ENV !== "production") {
-    const document = SwaggerModule.createDocument(
-      app,
-      new DocumentBuilder().setTitle("CaliEnglish API").setVersion("v1").addBearerAuth().build(),
-    );
-    SwaggerModule.setup("api/docs", app, document);
+    SwaggerModule.setup("api/docs", app, buildOpenApi(app, config));
   }
   return config;
 }

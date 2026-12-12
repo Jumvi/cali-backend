@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
+
+import { RECORD_FILE } from "./record-file.js";
 
 /** Recrée le schéma de la base de test à partir des migrations (jamais la base de dev). */
 export default function setup(): void {
@@ -11,6 +13,7 @@ export default function setup(): void {
       "TEST_DATABASE_URL doit viser la base cali_test (protection de la base de dev).",
     );
   }
+  rmSync(RECORD_FILE, { force: true });
   execFileSync("pnpm", ["exec", "prisma", "migrate", "reset", "--force"], {
     cwd: resolve(import.meta.dirname, "../../../packages/db"),
     env: {

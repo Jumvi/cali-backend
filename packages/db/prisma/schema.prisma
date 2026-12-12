@@ -32,6 +32,17 @@ enum Role {
   ADMIN
 }
 
+enum SessionKind {
+  STUDENT // 30 jours glissants
+  STAFF // 12 h, mot de passe + TOTP
+}
+
+enum OtpPurpose {
+  SIGNUP
+  LOGIN
+  PASSWORD_RESET
+}
+
 enum UserStatus {
   ACTIVE
   SUSPENDED
@@ -383,6 +394,7 @@ model Coupon {
 
 model User {
   id            String     @id @default(uuid(7)) @db.Uuid
+  loginId       String     @unique @map("login_id") // identifiant CALI : CE27-00042
   phone         String?    @unique // E.164
   email         String?    @unique @db.Citext
   firstName     String?    @map("first_name") // nul après une inscription par OTP
@@ -400,7 +412,7 @@ model User {
   teacher        Teacher?
   guardianOf     GuardianLink[]
   companyMembers CompanyMember[]
-  refreshTokens  RefreshToken[]
+  authSessions   AuthSession[]
   notifications  Notification[]
 
   @@map("user")
@@ -425,13 +437,15 @@ model RoleAssignment {
 model Student {
   id         String    @id @default(uuid(7)) @db.Uuid
   userId     String?   @unique @map("user_id") @db.Uuid // nul : enfant géré par un parent
-  studentNo  String    @unique @map("student_no") // CE-AAAA-00001
+  studentNo  String    @unique @map("student_no") // CE27-00042 ; égal à User.loginId pour le titulaire du compte
   firstName  String    @map("first_name")
   lastName   String    @map("last_name")
   postName   String?   @map("post_name")
   birthDate  DateTime? @map("birth_date") @db.Date
   sex        String?
   profession String?
+  city       String?
+  commune    String?
   createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
   deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(3)
@@ -508,38 +522,42 @@ model CompanyMember {
 }
 
 /// Code OTP haché (SHA-256 + sel), usage unique, 5 min, 5 essais. Purge quotidienne.
+/// `subject` : contact (SIGNUP) ou identifiant CALI saisi (LOGIN, PASSWORD_RESET), même
+/// inconnu, pour que la réponse ne révèle pas si un compte existe.
 model OtpCode {
-  id        String    @id @default(uuid(7)) @db.Uuid
-  phone     String
-  codeHash  String    @map("code_hash")
+  id        String     @id @default(uuid(7)) @db.Uuid
+  subject   String
+  purpose   OtpPurpose
+  codeHash  String     @map("code_hash")
   salt      String
-  expiresAt DateTime  @map("expires_at") @db.Timestamptz(3)
-  attempts  Int       @default(0)
-  usedAt    DateTime? @map("used_at") @db.Timestamptz(3)
-  createdAt DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt DateTime   @map("expires_at") @db.Timestamptz(3)
+  attempts  Int        @default(0)
+  usedAt    DateTime?  @map("used_at") @db.Timestamptz(3)
+  createdAt DateTime   @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  @@index([phone])
+  @@index([subject, purpose])
   @@map("otp_code")
 }
 
-/// Refresh token rotatif : seul le hash est stocké. `familyId` regroupe une chaîne
-/// de rotations pour révoquer toute la famille en cas de réutilisation (vol).
-model RefreshToken {
-  id         String    @id @default(uuid(7)) @db.Uuid
-  userId     String    @map("user_id") @db.Uuid
-  familyId   String    @map("family_id") @db.Uuid
-  tokenHash  String    @unique @map("token_hash")
+/// Session de connexion (à ne pas confondre avec Session, la session de cours).
+/// Le jeton est dans un cookie httpOnly ; seul son HMAC est stocké.
+model AuthSession {
+  id         String      @id @default(uuid(7)) @db.Uuid
+  userId     String      @map("user_id") @db.Uuid
+  tokenHash  String      @unique @map("token_hash")
+  kind       SessionKind
   device     String?
-  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(3)
-  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3)
-  replacedBy String?   @map("replaced_by") @db.Uuid
-  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  ip         String?
+  lastSeenAt DateTime    @default(now()) @map("last_seen_at") @db.Timestamptz(3)
+  expiresAt  DateTime    @map("expires_at") @db.Timestamptz(3)
+  revokedAt  DateTime?   @map("revoked_at") @db.Timestamptz(3)
+  createdAt  DateTime    @default(now()) @map("created_at") @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
-  @@index([familyId])
-  @@map("refresh_token")
+  @@index([expiresAt])
+  @@map("auth_session")
 }
 
 // ───────────────────────────── 7.3 Commandes, paiements, inscriptions ─────────────────────────────
@@ -707,8 +725,8 @@ model Receipt {
   @@map("receipt")
 }
 
-/// Compteurs des numéros lisibles (« order:2027 », « receipt:2027 »), à incrémenter dans
-/// la transaction qui crée la ligne. Le numéro étudiant utilise `student_no_seq`.
+/// Compteurs des numéros lisibles (« cali_id:2027 », « order:2027 », « receipt:2027 »), à
+/// incrémenter dans la transaction qui crée la ligne.
 model Counter {
   key   String @id
   value Int    @default(0)

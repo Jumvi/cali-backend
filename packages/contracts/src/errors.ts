@@ -10,7 +10,11 @@ export const errorCodes = [
   "RATE_LIMITED",
   "OTP_INVALID",
   "OTP_EXPIRED",
-  "REFRESH_INVALID",
+  "REFRESH_INVALID", // plus émis depuis les sessions en cookie, conservé par stabilité
+  "CREDENTIALS_INVALID",
+  "TOTP_REQUIRED",
+  "TOKEN_INVALID",
+  "CONTACT_TAKEN",
   "ORDER_EXPIRED",
   "CLASS_FULL",
   "PAYMENT_AMOUNT_MISMATCH",

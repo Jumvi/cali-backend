@@ -3,7 +3,7 @@ import { Module } from "@nestjs/common";
 import { LoggerModule } from "nestjs-pino";
 import { ConfigModule, WORKER_CONFIG, type WorkerConfig } from "./config/config.module.js";
 import { MaintenanceModule } from "./maintenance/maintenance.module.js";
-import { SmsModule } from "./sms/sms.module.js";
+import { NotificationsModule } from "./notifications/notifications.module.js";
 
 @Module({
   imports: [
@@ -16,7 +16,7 @@ import { SmsModule } from "./sms/sms.module.js";
       inject: [WORKER_CONFIG],
       useFactory: (config: WorkerConfig) => ({ connection: { url: config.REDIS_URL } }),
     }),
-    SmsModule,
+    NotificationsModule,
     MaintenanceModule,
   ],
 })

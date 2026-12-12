@@ -14,6 +14,7 @@ export default defineConfig({
         "src/common/app-error.ts",
         "src/common/problem.filter.ts",
         "src/common/zod.pipe.ts",
+        "src/auth/totp.ts",
       ],
       thresholds: { lines: 90, functions: 90, branches: 85, statements: 90 },
     },

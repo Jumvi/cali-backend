@@ -144,10 +144,10 @@ describe("inscriptions", () => {
 describe("insensibilité à la casse", () => {
   it("refuse deux e-mails qui ne diffèrent que par la casse", async () => {
     const email = `${unique()}@example.test`;
-    await prisma.user.create({ data: { email } });
-    await expect(prisma.user.create({ data: { email: email.toUpperCase() } })).rejects.toThrow(
-      /Unique constraint/,
-    );
+    await prisma.user.create({ data: { loginId: unique(), email } });
+    await expect(
+      prisma.user.create({ data: { loginId: unique(), email: email.toUpperCase() } }),
+    ).rejects.toThrow(/Unique constraint/);
   });
 });
 

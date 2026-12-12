@@ -1,10 +1,11 @@
-import type { SmsJob } from "@cali/contracts";
+import type { NotificationJob } from "@cali/contracts";
 import type { Job } from "bullmq";
 import { describe, expect, it, vi } from "vitest";
 import { loadEnv } from "./config/env.js";
 import { MaintenanceProcessor } from "./maintenance/maintenance.processor.js";
-import { renderSms, type SmsProvider } from "./sms/sms-provider.js";
-import { SmsProcessor } from "./sms/sms.processor.js";
+import { NotificationsProcessor } from "./notifications/notifications.processor.js";
+import type { SmsProvider } from "./notifications/sms-provider.js";
+import { render } from "./notifications/templates.js";
 
 const base = {
   DATABASE_URL: "postgresql://u:p@localhost:5432/db",
@@ -25,31 +26,44 @@ describe("configuration du worker", () => {
   });
 });
 
-describe("SMS", () => {
-  it("rend le SMS OTP en un seul message (≤ 160 caractères)", () => {
-    const text = renderSms("otp", { code: "123456" });
-    expect(text).toContain("123456");
+describe("notifications", () => {
+  it.each([
+    ["otp", { code: "123456" }],
+    ["account_created", { identifier: "CE27-100000" }],
+    ["identifier_reminder", { identifier: "CE27-100000" }],
+  ] as const)("rend le SMS « %s » en un seul message (≤ 160 caractères)", (template, data) => {
+    const { text } = render({ template, data });
+    expect(text).toContain(Object.values(data)[0]);
     expect(text.length).toBeLessThanOrEqual(160);
   });
 
-  const job = (attemptsMade = 0) =>
+  it.each(["password_reset", "email_verify"] as const)("place le lien dans « %s »", (template) => {
+    const url = "https://cali.test/x#token=abc";
+    expect(render({ template, data: { url } }).text).toContain(url);
+  });
+
+  const job = (attemptsMade = 0, channel = "SMS") =>
     ({
       data: {
         notificationId: "n1",
+        channel,
         to: "+243812345678",
         template: "otp",
         data: { code: "123456" },
       },
       attemptsMade,
       opts: { attempts: 3 },
-    }) as unknown as Job<SmsJob>;
+    }) as unknown as Job<NotificationJob>;
 
   function setup(send: SmsProvider["send"]) {
     const update = vi.fn().mockResolvedValue({});
-    const processor = new SmsProcessor({ name: "test", send }, {
-      notification: { update },
-    } as never);
-    return { processor, update };
+    const sendEmail = vi.fn().mockResolvedValue(undefined);
+    const processor = new NotificationsProcessor(
+      { name: "test", send },
+      { send: sendEmail } as never,
+      { notification: { update } } as never,
+    );
+    return { processor, update, sendEmail };
   }
 
   it("envoie et marque la notification SENT", async () => {
@@ -61,6 +75,17 @@ describe("SMS", () => {
       where: { id: "n1" },
       data: { status: "SENT" },
     });
+  });
+
+  it("envoie par e-mail quand le canal est EMAIL", async () => {
+    const send = vi.fn();
+    const { processor, sendEmail } = setup(send);
+    await processor.process(job(0, "EMAIL"));
+    expect(send).not.toHaveBeenCalled();
+    expect(sendEmail).toHaveBeenCalledWith(
+      "+243812345678",
+      expect.objectContaining({ subject: expect.any(String) }),
+    );
   });
 
   it("laisse la tâche en file tant qu'il reste des essais, puis FAILED", async () => {
@@ -78,11 +103,11 @@ describe("SMS", () => {
 });
 
 describe("maintenance", () => {
-  it("planifie la purge quotidienne et purge OTP et refresh expirés", async () => {
+  it("planifie la purge quotidienne et purge OTP et sessions expirés", async () => {
     const upsertJobScheduler = vi.fn().mockResolvedValue({});
     const prisma = {
       otpCode: { deleteMany: vi.fn().mockReturnValue("otp") },
-      refreshToken: { deleteMany: vi.fn().mockReturnValue("rt") },
+      authSession: { deleteMany: vi.fn().mockReturnValue("rt") },
       $transaction: vi.fn().mockResolvedValue([{ count: 3 }, { count: 2 }]),
     };
     const processor = new MaintenanceProcessor(prisma as never, { upsertJobScheduler } as never);
@@ -92,6 +117,6 @@ describe("maintenance", () => {
       expect.objectContaining({ pattern: "0 3 * * *" }),
       expect.anything(),
     );
-    await expect(processor.process()).resolves.toEqual({ otp: 3, refresh: 2 });
+    await expect(processor.process()).resolves.toEqual({ otp: 3, sessions: 2 });
   });
 });

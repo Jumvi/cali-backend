@@ -13,8 +13,14 @@ export const envSchema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
   DATABASE_URL: z.url(),
   REDIS_URL: z.url(),
-  JWT_ACCESS_SECRET: secret,
-  REFRESH_TOKEN_PEPPER: secret,
+  /** Clé HMAC des jetons stockés (sessions, liens à usage unique). */
+  SESSION_PEPPER: secret,
+  /** Chiffrement des secrets TOTP du personnel. La changer oblige à les réenrôler. */
+  TOTP_ENC_KEY: secret,
+  /** Site public, cible des liens envoyés par e-mail. */
+  PUBLIC_WEB_URL: z.url().default("http://localhost:3000"),
+  /** Connexions par minute et par IP. Les abonnés mobiles partagent souvent une même IP. */
+  LOGIN_MAX_PER_MIN_IP: z.coerce.number().int().positive().default(5),
   CORS_ORIGINS: z
     .string()
     .default("")
@@ -34,17 +40,15 @@ export function loadEnv(source: Record<string, string | undefined> = process.env
   if (!parsed.success) {
     throw new Error(`Configuration invalide :\n${z.prettifyError(parsed.error)}`);
   }
-  if (
-    parsed.data.NODE_ENV === "production" &&
-    /(dev|ci)_only/.test(parsed.data.JWT_ACCESS_SECRET)
-  ) {
-    throw new Error("Secret de développement interdit en production (JWT_ACCESS_SECRET).");
-  }
-  if (
-    parsed.data.NODE_ENV === "production" &&
-    /(dev|ci)_only/.test(parsed.data.REFRESH_TOKEN_PEPPER)
-  ) {
-    throw new Error("Secret de développement interdit en production (REFRESH_TOKEN_PEPPER).");
+  if (parsed.data.NODE_ENV === "production") {
+    for (const key of ["SESSION_PEPPER", "TOTP_ENC_KEY"] as const) {
+      if (/(dev|ci)_only/.test(parsed.data[key])) {
+        throw new Error(`Secret de développement interdit en production (${key}).`);
+      }
+    }
+    if (!parsed.data.PUBLIC_WEB_URL.startsWith("https://")) {
+      throw new Error("PUBLIC_WEB_URL doit être en https en production.");
+    }
   }
   return parsed.data;
 }

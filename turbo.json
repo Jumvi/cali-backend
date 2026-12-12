@@ -9,7 +9,7 @@
     "typecheck": { "dependsOn": ["^build"] },
     "lint": { "dependsOn": ["^build"] },
     "test": { "dependsOn": ["^build"], "outputs": ["coverage/**"] },
-    "test:int": { "dependsOn": ["^build"], "cache": false },
+    "test:int": { "dependsOn": ["^build", "@cali/worker#build"], "cache": false },
     "dev": { "dependsOn": ["^build"], "cache": false, "persistent": true }
   }
 }

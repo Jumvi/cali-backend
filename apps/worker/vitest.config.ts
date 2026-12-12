@@ -9,8 +9,8 @@ export default defineConfig({
       provider: "v8",
       include: [
         "src/config/env.ts",
-        "src/sms/sms-provider.ts",
-        "src/sms/sms.processor.ts",
+        "src/notifications/templates.ts",
+        "src/notifications/notifications.processor.ts",
         "src/maintenance/maintenance.processor.ts",
       ],
       thresholds: { lines: 85, functions: 85, branches: 80, statements: 85 },

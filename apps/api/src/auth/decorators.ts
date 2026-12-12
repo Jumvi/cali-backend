@@ -1,6 +1,7 @@
 import { createParamDecorator, type ExecutionContext, SetMetadata } from "@nestjs/common";
 import type { Action } from "@cali/contracts";
 import type { AuthRequest, AuthUser, Permission } from "./auth.types.js";
+import type { ClientInfo } from "./session.service.js";
 
 export const IS_PUBLIC = "cali:isPublic";
 export const REQUIRED_ACTION = "cali:requiredAction";
@@ -25,3 +26,9 @@ export const CurrentPermission = createParamDecorator(
     return permission;
   },
 );
+
+/** Adresse et navigateur de l'appelant (limitation de débit, journal d'audit). */
+export const Client = createParamDecorator((_: unknown, ctx: ExecutionContext): ClientInfo => {
+  const req = ctx.switchToHttp().getRequest<AuthRequest>();
+  return { ip: req.ip ?? "unknown", device: req.get("user-agent") };
+});
