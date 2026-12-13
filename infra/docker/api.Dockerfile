@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Image de production de @cali/api : multi-étapes, utilisateur non-root, sans outils de build.
 
-FROM node:24.24.0-alpine3.25 AS base
+FROM node:26.14.0-alpine3.25 AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH NEXT_TELEMETRY_DISABLED=1 CI=1
 RUN corepack enable
 WORKDIR /repo
@@ -25,7 +25,7 @@ RUN --mount=type=cache,id=pnpm,target=/pnpm/store \
     pnpm deploy --filter "@cali/api" --prod --offline --config.inject-workspace-packages=true /out
 
 # 3. Image finale minimale
-FROM node:24.24.0-alpine3.25 AS runtime
+FROM node:26.14.0-alpine3.25 AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build --chown=node:node /out ./
