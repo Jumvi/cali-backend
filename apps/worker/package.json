@@ -11,7 +11,7 @@
     "@nestjs/core": "12.6.3",
     "bullmq": "6.7.14",
     "nestjs-pino": "5.3.2",
-    "nodemailer": "10.6.6",
+    "nodemailer": "10.6.7",
     "pino": "10.4.0",
     "pino-http": "11.0.0",
     "reflect-metadata": "0.2.2",
